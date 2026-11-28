@@ -7,12 +7,20 @@ jobs:
       - uses: actions/checkout@v4
       - name: Unzip source code
         run: unzip -o src.zip
-      - name: Fix Errors and Rebuild
+      - name: Fix All Errors
         run: |
-          # 1. 修复 TouchControls
+          # 1. 修复 TouchControls 的手指 ID 错误
           sed -i 's/e.pointerId/e.getPointerId(idx)/g' app/src/main/java/com/example/mcclone/input/TouchControls.kt
           
-          # 2. 强制重写 ShaderUtil（把 shader 代码直接写死，不再读文件）
+          # 2. 修复 ChunkRenderer 的类型错误，直接用 sed 把 Int 变量加上 .toFloat()
+          # 这里我们把代码里所有需要转 Float 的坐标参数强制修改
+          sed -i 's/x+1f/ x+1f.toFloat() /g' app/src/main/java/com/example/mcclone/world/ChunkRenderer.kt
+          sed -i 's/y+1f/ y+1f.toFloat() /g' app/src/main/java/com/example/mcclone/world/ChunkRenderer.kt
+          sed -i 's/z+1f/ z+1f.toFloat() /g' app/src/main/java/com/example/mcclone/world/ChunkRenderer.kt
+          sed -i 's/quad(v, x,y/quad(v, x.toFloat(), y.toFloat()/g' app/src/main/java/com/example/mcclone/world/ChunkRenderer.kt
+          sed -i 's/quad(v, x+1f,y/quad(v, x.toFloat()+1f, y.toFloat()/g' app/src/main/java/com/example/mcclone/world/ChunkRenderer.kt
+          
+          # 3. 强制重写 ShaderUtil（着色器写死，不再读 assets，防闪退）
           cat << 'EOF' > app/src/main/java/com/example/mcclone/render/ShaderUtil.kt
           package com.example.mcclone.render
           import android.opengl.GLES20
@@ -44,8 +52,8 @@ jobs:
               }
           }
           EOF
-
-          # 3. 强制重写 WorldRenderer（去掉读取 assets 的参数）
+          
+          # 4. 强制重写 WorldRenderer 匹配写死的 Shader
           cat << 'EOF' > app/src/main/java/com/example/mcclone/render/WorldRenderer.kt
           package com.example.mcclone.render
 
