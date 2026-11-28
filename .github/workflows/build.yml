@@ -7,6 +7,87 @@ jobs:
       - uses: actions/checkout@v4
       - name: Unzip source code
         run: unzip -o src.zip
+      - name: Fix Error and Compile
+        run: |
+          # 修复 TouchControls 的 pointerId 错误
+          sed -i 's/e.pointerId/e.getPointerId(idx)/g' app/src/main/java/com/example/mcclone/input/TouchControls.kt
+          
+          # 修复 ChunkRenderer 的类型错误，直接用 cat 覆盖正确代码
+          cat << 'EOF' > app/src/main/java/com/example/mcclone/world/ChunkRenderer.kt
+          package com.example.mcclone.world
+
+          import android.opengl.GLES20
+          import java.nio.ByteBuffer
+          import java.nio.ByteOrder
+          import java.nio.FloatBuffer
+
+          class ChunkRenderer(private val prog: Int, private val world: World) {
+              private var vbo = 0
+              private var vboCount = 0
+              private var aPos = 0
+              private var aColor = 0
+              private var uVP = 0
+
+              init {
+                  aPos   = GLES20.glGetAttribLocation(prog, "aPos")
+                  aColor = GLES20.glGetAttribLocation(prog, "aColor")
+                  uVP    = GLES20.glGetUniformLocation(prog, "uVP")
+                  rebuild()
+              }
+
+              fun rebuild() {
+                  val v = ArrayList<Float>(4096 * 64)
+                  for (x in 0 until World.SX) for (y in 0 until World.SY) for (z in 0 until World.SZ) {
+                      val b = world.get(x, y, z).toInt()
+                      if (b == 0) continue
+                      val r = when (b) { 1 -> 0.30f; 2 -> 0.55f; 3 -> 0.55f; else -> 1f }
+                      val g = when (b) { 1 -> 0.65f; 2 -> 0.38f; 3 -> 0.55f; else -> 1f }
+                      val bl = when (b) { 1 -> 0.20f; 2 -> 0.20f; 3 -> 0.58f; else -> 1f }
+                      
+                      val fx = x.toFloat(); val fy = y.toFloat(); val fz = z.toFloat()
+
+                      if (!world.isSolid(x+1, y, z)) quad(v, fx+1f,fy,fz, fx+1f,fy+1f,fz, fx+1f,fy+1f,fz+1, fx+1f,fy,fz+1, r,g,bl)
+                      if (!world.isSolid(x-1, y, z)) quad(v, fx,fy,fz+1, fx,fy+1f,fz+1, fx,fy+1f,fz, fx,fy,fz, r,g,bl)
+                      if (!world.isSolid(x, y+1, z)) quad(v, fx,fy+1f,fz, fx,fy+1f,fz+1, fx+1f,fy+1f,fz+1, fx+1f,fy+1f,fz, r,g,bl)
+                      if (!world.isSolid(x, y-1, z)) quad(v, fx,fy,fz, fx+1f,fy,fz, fx+1f,fy,fz+1, fx,fy,fz+1, r,g,bl)
+                      if (!world.isSolid(x, y, z+1)) quad(v, fx,fy,fz+1, fx+1f,fy,fz+1, fx+1f,fy+1f,fz+1, fx,fy+1f,fz+1, r,g,bl)
+                      if (!world.isSolid(x, y, z-1)) quad(v, fx+1f,fy,fz, fx,fy,fz, fx,fy+1f,fz, fx+1f,fy+1f,fz, r,g,bl)
+                  }
+                  vboCount = v.size / 6
+                  val arr = FloatArray(v.size)
+                  for (i in v.indices) arr[i] = v[i]
+                  val bb = ByteBuffer.allocateDirect(arr.size * 4).order(ByteOrder.nativeOrder())
+                  val fb: FloatBuffer = bb.asFloatBuffer(); fb.put(arr).position(0)
+                  if (vbo == 0) { val ids = IntArray(1); GLES20.glGenBuffers(1, ids, 0); vbo = ids[0] }
+                  GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vbo)
+                  GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, arr.size * 4, fb, GLES20.GL_STATIC_DRAW)
+              }
+
+              private fun quad(v: ArrayList<Float>, x0: Float,y0: Float,z0: Float, x1: Float,y1: Float,z1: Float, x2: Float,y2: Float,z2: Float, x3: Float,y3: Float,z3: Float, r: Float,g: Float,b: Float) {
+                  v.add(x0); v.add(y0); v.add(z0); v.add(r); v.add(g); v.add(b)
+                  v.add(x1); v.add(y1); v.add(z1); v.add(r); v.add(g); v.add(b)
+                  v.add(x2); v.add(y2); v.add(z2); v.add(r); v.add(g); v.add(b)
+                  v.add(x0); v.add(y0); v.add(z0); v.add(r); v.add(g); v.add(b)
+                  v.add(x2); v.add(y2); v.add(z2); v.add(r); v.add(g); v.add(b)
+                  v.add(x3); v.add(y3); v.add(z3); v.add(r); v.add(g); v.add(b)
+              }
+
+              fun draw(vp: FloatArray) {
+                  if (vbo == 0 || vboCount == 0) return
+                  GLES20.glUseProgram(prog)
+                  GLES20.glUniformMatrix4fv(uVP, 1, false, vp, 0)
+                  GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vbo)
+                  GLES20.glEnableVertexAttribArray(aPos)
+                  GLES20.glVertexAttribPointer(aPos, 3, GLES20.GL_FLOAT, false, 24, 0)
+                  GLES20.glEnableVertexAttribArray(aColor)
+                  GLES20.glVertexAttribPointer(aColor, 3, GLES20.GL_FLOAT, false, 24, 12)
+                  GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, vboCount)
+                  GLES20.glDisableVertexAttribArray(aPos)
+                  GLES20.glDisableVertexAttribArray(aColor)
+              }
+          }
+          EOF
+          
       - uses: actions/setup-java@v4
         with: { java-version: '17', distribution: 'temurin' }
       - uses: gradle/gradle-build-action@v3
