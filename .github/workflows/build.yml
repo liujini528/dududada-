@@ -7,87 +7,202 @@ jobs:
       - uses: actions/checkout@v4
       - name: Unzip source code
         run: unzip -o src.zip
-      - name: Fix Error and Compile
+      - name: Fix Errors and Rebuild
         run: |
-          # 修复 TouchControls 的 pointerId 错误
+          # 1. 修复 TouchControls
           sed -i 's/e.pointerId/e.getPointerId(idx)/g' app/src/main/java/com/example/mcclone/input/TouchControls.kt
           
-          # 修复 ChunkRenderer 的类型错误，直接用 cat 覆盖正确代码
-          cat << 'EOF' > app/src/main/java/com/example/mcclone/world/ChunkRenderer.kt
-          package com.example.mcclone.world
-
+          # 2. 强制重写 ShaderUtil（把 shader 代码直接写死，不再读文件）
+          cat << 'EOF' > app/src/main/java/com/example/mcclone/render/ShaderUtil.kt
+          package com.example.mcclone.render
           import android.opengl.GLES20
-          import java.nio.ByteBuffer
-          import java.nio.ByteOrder
-          import java.nio.FloatBuffer
 
-          class ChunkRenderer(private val prog: Int, private val world: World) {
-              private var vbo = 0
-              private var vboCount = 0
-              private var aPos = 0
-              private var aColor = 0
-              private var uVP = 0
+          object ShaderUtil {
+              private const val V_SHADER = "attribute vec3 aPos;\nattribute vec3 aColor;\nuniform mat4 uVP;\nvarying vec3 vColor;\nvoid main(){\n    vColor = aColor;\n    gl_Position = uVP * vec4(aPos,1.0);\n}"
+              private const val F_SHADER = "precision mediump float;\nvarying vec3 vColor;\nvoid main(){ gl_FragColor = vec4(vColor,1.0); }"
 
-              init {
-                  aPos   = GLES20.glGetAttribLocation(prog, "aPos")
-                  aColor = GLES20.glGetAttribLocation(prog, "aColor")
-                  uVP    = GLES20.glGetUniformLocation(prog, "uVP")
-                  rebuild()
+              fun build(): Int {
+                  val v = compile(GLES20.GL_VERTEX_SHADER, V_SHADER)
+                  val f = compile(GLES20.GL_FRAGMENT_SHADER, F_SHADER)
+                  val p = GLES20.glCreateProgram()
+                  GLES20.glAttachShader(p, v)
+                  GLES20.glAttachShader(p, f)
+                  GLES20.glLinkProgram(p)
+                  val st = IntArray(1)
+                  GLES20.glGetProgramiv(p, GLES20.GL_LINK_STATUS, st, 0)
+                  if (st[0] == 0) throw RuntimeException("link: " + GLES20.glGetProgramInfoLog(p))
+                  return p
               }
-
-              fun rebuild() {
-                  val v = ArrayList<Float>(4096 * 64)
-                  for (x in 0 until World.SX) for (y in 0 until World.SY) for (z in 0 until World.SZ) {
-                      val b = world.get(x, y, z).toInt()
-                      if (b == 0) continue
-                      val r = when (b) { 1 -> 0.30f; 2 -> 0.55f; 3 -> 0.55f; else -> 1f }
-                      val g = when (b) { 1 -> 0.65f; 2 -> 0.38f; 3 -> 0.55f; else -> 1f }
-                      val bl = when (b) { 1 -> 0.20f; 2 -> 0.20f; 3 -> 0.58f; else -> 1f }
-                      
-                      val fx = x.toFloat(); val fy = y.toFloat(); val fz = z.toFloat()
-
-                      if (!world.isSolid(x+1, y, z)) quad(v, fx+1f,fy,fz, fx+1f,fy+1f,fz, fx+1f,fy+1f,fz+1, fx+1f,fy,fz+1, r,g,bl)
-                      if (!world.isSolid(x-1, y, z)) quad(v, fx,fy,fz+1, fx,fy+1f,fz+1, fx,fy+1f,fz, fx,fy,fz, r,g,bl)
-                      if (!world.isSolid(x, y+1, z)) quad(v, fx,fy+1f,fz, fx,fy+1f,fz+1, fx+1f,fy+1f,fz+1, fx+1f,fy+1f,fz, r,g,bl)
-                      if (!world.isSolid(x, y-1, z)) quad(v, fx,fy,fz, fx+1f,fy,fz, fx+1f,fy,fz+1, fx,fy,fz+1, r,g,bl)
-                      if (!world.isSolid(x, y, z+1)) quad(v, fx,fy,fz+1, fx+1f,fy,fz+1, fx+1f,fy+1f,fz+1, fx,fy+1f,fz+1, r,g,bl)
-                      if (!world.isSolid(x, y, z-1)) quad(v, fx+1f,fy,fz, fx,fy,fz, fx,fy+1f,fz, fx+1f,fy+1f,fz, r,g,bl)
-                  }
-                  vboCount = v.size / 6
-                  val arr = FloatArray(v.size)
-                  for (i in v.indices) arr[i] = v[i]
-                  val bb = ByteBuffer.allocateDirect(arr.size * 4).order(ByteOrder.nativeOrder())
-                  val fb: FloatBuffer = bb.asFloatBuffer(); fb.put(arr).position(0)
-                  if (vbo == 0) { val ids = IntArray(1); GLES20.glGenBuffers(1, ids, 0); vbo = ids[0] }
-                  GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vbo)
-                  GLES20.glBufferData(GLES20.GL_ARRAY_BUFFER, arr.size * 4, fb, GLES20.GL_STATIC_DRAW)
-              }
-
-              private fun quad(v: ArrayList<Float>, x0: Float,y0: Float,z0: Float, x1: Float,y1: Float,z1: Float, x2: Float,y2: Float,z2: Float, x3: Float,y3: Float,z3: Float, r: Float,g: Float,b: Float) {
-                  v.add(x0); v.add(y0); v.add(z0); v.add(r); v.add(g); v.add(b)
-                  v.add(x1); v.add(y1); v.add(z1); v.add(r); v.add(g); v.add(b)
-                  v.add(x2); v.add(y2); v.add(z2); v.add(r); v.add(g); v.add(b)
-                  v.add(x0); v.add(y0); v.add(z0); v.add(r); v.add(g); v.add(b)
-                  v.add(x2); v.add(y2); v.add(z2); v.add(r); v.add(g); v.add(b)
-                  v.add(x3); v.add(y3); v.add(z3); v.add(r); v.add(g); v.add(b)
-              }
-
-              fun draw(vp: FloatArray) {
-                  if (vbo == 0 || vboCount == 0) return
-                  GLES20.glUseProgram(prog)
-                  GLES20.glUniformMatrix4fv(uVP, 1, false, vp, 0)
-                  GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, vbo)
-                  GLES20.glEnableVertexAttribArray(aPos)
-                  GLES20.glVertexAttribPointer(aPos, 3, GLES20.GL_FLOAT, false, 24, 0)
-                  GLES20.glEnableVertexAttribArray(aColor)
-                  GLES20.glVertexAttribPointer(aColor, 3, GLES20.GL_FLOAT, false, 24, 12)
-                  GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, vboCount)
-                  GLES20.glDisableVertexAttribArray(aPos)
-                  GLES20.glDisableVertexAttribArray(aColor)
+              private fun compile(t: Int, s: String): Int {
+                  val h = GLES20.glCreateShader(t)
+                  GLES20.glShaderSource(h, s)
+                  GLES20.glCompileShader(h)
+                  val st = IntArray(1)
+                  GLES20.glGetShaderiv(h, GLES20.GL_COMPILE_STATUS, st, 0)
+                  if (st[0] == 0) throw RuntimeException("compile: " + GLES20.glGetShaderInfoLog(h))
+                  return h
               }
           }
           EOF
-          
+
+          # 3. 强制重写 WorldRenderer（去掉读取 assets 的参数）
+          cat << 'EOF' > app/src/main/java/com/example/mcclone/render/WorldRenderer.kt
+          package com.example.mcclone.render
+
+          import android.content.Context
+          import android.opengl.GLES20
+          import android.opengl.GLSurfaceView
+          import android.opengl.Matrix
+          import android.widget.TextView
+          import com.example.mcclone.world.ChunkRenderer
+          import com.example.mcclone.world.World
+          import javax.microedition.khronos.egl.EGLConfig
+          import javax.microedition.khronos.opengles.GL10
+
+          class WorldRenderer(private val ctx: Context, private val tv: TextView) : GLSurfaceView.Renderer {
+              val viewM = FloatArray(16); val projM = FloatArray(16); val vpM = FloatArray(16)
+
+              @Volatile var px = 32f
+              @Volatile var py = 40f
+              @Volatile var pz = 32f
+              @Volatile var vx = 0f
+              @Volatile var vy = 0f
+              @Volatile var vz = 0f
+              @Volatile var yaw = 0f
+              @Volatile var pitch = -30f
+              @Volatile var onGround = false
+              @Volatile var moveX = 0f
+              @Volatile var moveY = 0f
+              @Volatile var jumpReq = false
+              @Volatile var placeReq = false
+              @Volatile var breakReq = false
+              @Volatile var selectedBlock = 1
+
+              private lateinit var chunk: ChunkRenderer
+              private lateinit var world: World
+              private var prog = 0
+              private var lastTime = 0L
+
+              private val GRAVITY = -20f
+              private val SPEED = 5f
+              private val JUMP = 8f
+              private val PLAYER_H = 1.7f
+              private val PLAYER_W = 0.6f
+
+              override fun onSurfaceCreated(gl: GL10?, cfg: EGLConfig?) {
+                  GLES20.glEnable(GLES20.GL_DEPTH_TEST)
+                  GLES20.glClearColor(0.55f, 0.78f, 1.0f, 1f)
+                  prog = ShaderUtil.build()
+                  world = World(); world.generateTerrain()
+                  chunk = ChunkRenderer(prog, world)
+                  lastTime = System.nanoTime()
+              }
+
+              override fun onSurfaceChanged(gl: GL10?, w: Int, h: Int) {
+                  GLES20.glViewport(0, 0, w, h)
+                  Matrix.perspectiveM(projM, 0, 70f, w.toFloat() / h.toFloat(), 0.1f, 400f)
+              }
+
+              override fun onDrawFrame(gl: GL10?) {
+                  val now = System.nanoTime()
+                  val dt = ((now - lastTime) / 1e9f).coerceAtMost(0.05f)
+                  lastTime = now
+                  update(dt)
+                  GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
+                  Matrix.setIdentityM(viewM, 0)
+                  Matrix.rotateM(viewM, 0, pitch, 1f, 0f, 0f)
+                  Matrix.rotateM(viewM, 0, yaw, 0f, 1f, 0f)
+                  Matrix.translateM(viewM, 0, -px, -(py + PLAYER_H * 0.9f), -pz)
+                  Matrix.multiplyMM(vpM, 0, projM, 0, viewM, 0)
+                  chunk.draw(vpM)
+                  tv.text = "pos: %.1f,%.1f,%.1f  yaw:%.0f  onGround:%b".format(px, py, pz, yaw, onGround)
+              }
+
+              private fun update(dt: Float) {
+                  val rad = Math.toRadians(yaw.toDouble())
+                  val sinY = Math.sin(rad).toFloat()
+                  val cosY = Math.cos(rad).toFloat()
+                  val wishX = moveX * cosY - moveY * sinY
+                  val wishZ = moveX * sinY + moveY * cosY
+                  val len = Math.hypot(wishX.toDouble(), wishZ.toDouble()).toFloat()
+                  val nx = if (len > 0) wishX / len else 0f
+                  val nz = if (len > 0) wishZ / len else 0f
+
+                  vx = nx * SPEED
+                  vz = nz * SPEED
+                  vy += GRAVITY * dt
+
+                  if (jumpReq && onGround) { vy = JUMP; onGround = false }
+                  jumpReq = false
+
+                  moveAxis(0, vx * dt)
+                  moveAxis(1, vy * dt)
+                  moveAxis(2, vz * dt)
+
+                  if (onGround && vy < 0) vy = 0f
+
+                  if (placeReq) { placeReq = false; doPlace() }
+                  if (breakReq) { breakReq = false; doBreak() }
+              }
+
+              private fun moveAxis(axis: Int, delta: Float) {
+                  if (delta == 0f) return
+                  val hw = PLAYER_W / 2f
+                  when (axis) {
+                      0 -> {
+                          val nx = px + delta
+                          if (!world.collides(nx - hw, py, pz - hw, nx + hw, py + PLAYER_H, pz + hw)) px = nx
+                      }
+                      1 -> {
+                          val ny = py + delta
+                          if (world.collides(px - hw, ny, pz - hw, px + hw, ny + PLAYER_H, pz + hw)) {
+                              if (delta < 0) onGround = true else onGround = false
+                              vy = 0f
+                          } else {
+                              py = ny
+                              if (delta < 0) onGround = false
+                          }
+                      }
+                      2 -> {
+                          val nz = pz + delta
+                          if (!world.collides(px - hw, py, nz - hw, px + hw, py + PLAYER_H, nz + hw)) pz = nz
+                      }
+                  }
+              }
+
+              private fun lookDir(): FloatArray {
+                  val yr = Math.toRadians(yaw.toDouble())
+                  val pr = Math.toRadians(pitch.toDouble())
+                  val dx = (Math.sin(yr) * Math.cos(pr)).toFloat()
+                  val dy = Math.sin(pr).toFloat()
+                  val dz = (-Math.cos(yr) * Math.cos(pr)).toFloat()
+                  return floatArrayOf(dx, dy, dz)
+              }
+
+              private fun doBreak() {
+                  val d = lookDir()
+                  val eyeY = py + PLAYER_H * 0.9f
+                  val hit = world.raycast(px, eyeY, pz, d[0], d[1], d[2], 6f) ?: return
+                  world.set(hit[0], hit[1], hit[2], 0)
+                  chunk.rebuild()
+              }
+
+              private fun doPlace() {
+                  val d = lookDir()
+                  val eyeY = py + PLAYER_H * 0.9f
+                  val hit = world.raycast(px, eyeY, pz, d[0], d[1], d[2], 6f) ?: return
+                  val bx = hit[3]; val by = hit[4]; val bz = hit[5]
+                  if (bx < 0) return
+                  world.set(bx, by, bz, selectedBlock.toByte())
+                  chunk.rebuild()
+              }
+
+              fun requestJump() { jumpReq = true }
+              fun requestPlace() { placeReq = true }
+              fun requestBreak() { breakReq = true }
+          }
+          EOF
+
       - uses: actions/setup-java@v4
         with: { java-version: '17', distribution: 'temurin' }
       - uses: gradle/gradle-build-action@v3
